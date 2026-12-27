@@ -1,0 +1,37 @@
+namespace words
+
+test "counts words across spaces, tabs, and lines" {
+    let counts = count_words("to be or\nnot  to\tbe\n")
+    assert counts.len() == 4
+    assert counts.lookup("to") == .Some(2)
+    assert counts.lookup("be") == .Some(2)
+    assert counts.lookup("or") == .Some(1)
+    assert counts.lookup("missing") is .None
+}
+
+test "the report puts frequent words first and keeps ties in order" {
+    assert report(count_words("b a c a b a")) == "3 a\n2 b\n1 c\n"
+    assert report(count_words("z y x")) == "1 z\n1 y\n1 x\n"
+}
+
+test "text without words gives an empty report" {
+    assert report(count_words("")) == ""
+    assert report(count_words(" \n\t ")) == ""
+}
+
+test "run reads stdin and prints the counts" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("tea milk tea\n")
+        assert run() == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "2 tea\n1 milk\n"
+    }
+}
+
+test "input that is not UTF-8 is refused with its position" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed([0x61, 0x20, 0xff])
+        assert run() == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("offset 2")
+    }
+}

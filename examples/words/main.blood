@@ -1,0 +1,42 @@
+namespace words
+
+/// How often each word appears, in order of first appearance. Words are separated by whitespace, and `The` and
+/// `the` are different words.
+pub fn count_words(text: str) -> Map<str, u64> {
+    let counts: Map<str, u64> = Map.new()
+    for word in std.text.split_whitespace(text) {
+        let seen = counts.lookup(word) ?? 0
+        counts.insert_str_view(word, seen + 1)
+    }
+    counts
+}
+
+/// One `count word` line for each word, most frequent first. Words with equal counts keep their order.
+pub fn report(counts: Map<str, u64>) -> str {
+    let entries = counts.entries()
+    entries.sort_by { a, b => b.1.cmp(a.1) }
+    let out = ""
+    for (word, count) in entries { out.push("$count $word\n") }
+    out
+}
+
+/// Counts the words on stdin. Returns the exit code.
+pub fn run() -> u8 needs { std.sys.Stdio } {
+    try {
+        let text = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+        std.sys.Stdio.write_out(report(count_words(text)))?
+        0
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("Could not read or write $path.")
+            1
+        },
+        std.Malformed { at } => {
+            std.sys.Stdio.eprintln("The input is not UTF-8 text. The first bad byte is at offset $at.")
+            1
+        },
+    }
+}
+
+/// The program entry.
+pub fn main() -> u8 needs { std.sys.Stdio } { run() }
