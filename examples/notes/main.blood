@@ -1,0 +1,63 @@
+namespace notes
+
+/// A stored note.
+@derive(std.Json, Eq, Show)
+pub struct Note { id: u64, text: str }
+
+/// The body of `POST /notes`.
+@derive(std.Json)
+pub struct NewNote { text: str }
+
+/// The text of a new note is empty or only whitespace.
+@derive(Copy)
+pub struct EmptyText {}
+
+/// 422 is also what `http` answers when the body is not the expected JSON.
+impl http.Status for EmptyText {
+    fn status(_e: Self) -> u16 { 422 }
+}
+
+/// The notes API. `http.Api` generates the router and a typed client from it.
+@derive(http.Api)
+pub service Notes {
+    @http.get(path: "/notes")
+    fn list() -> Vec<Note>
+
+    @http.get(path: "/notes/{id}")
+    fn get(id: u64) -> Note fails { std.NotFound }
+
+    @http.post(path: "/notes", status: 201)
+    @http.body(note)
+    fn add(note: NewNote) -> Note fails { EmptyText }
+}
+
+/// Keeps the notes in memory, so they are gone when the server stops.
+pub layer NotesInMemory: Notes {
+    let notes: std.sync.Shared<std.sync.Mutex<Vec<Note>>> = std.sync.Shared.new_mutex<Vec<Note>>([])
+
+    fn list() -> Vec<Note> { std.sync.Shared.with_mutex(notes, { ns => ns.clone() }) }
+
+    fn get(id: u64) -> Note fails { std.NotFound } {
+        let found = std.sync.Shared.with_mutex(notes, { ns => ns.find({ n => n.id == id }) })
+        found ?? fail std.NotFound {}
+    }
+
+    fn add(note: NewNote) -> Note fails { EmptyText } {
+        if note.text.trim().is_empty() {
+            fail EmptyText {}
+        }
+        std.sync.Shared.with_mutex(notes, { mut ns =>
+            let made = Note { id: ns.len() + 1, text: note.text.clone() }
+            ns.push(made.clone())
+            made
+        })
+    }
+}
+
+/// The program entry.
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, NotesInMemory, Notes.Http.App } {
+        std.sys.Stdio.eprintln("http://127.0.0.1:8080/notes")
+        http.serve(8080)?
+    }
+}

@@ -9,6 +9,7 @@ Small programs written in [Blood](https://github.com/anomalyco/blood) 0.0.23. Ea
 | [month](#month) | Prints the quarter of a month | A refinement type that the compiler and the command line both check |
 | [words](#words) | Counts the words on stdin | `std.sys.Stdio`, `Map`, and captured input in tests |
 | [race](#race) | Takes the faster of two simulated servers | `race`, cancellation, and virtual time in tests |
+| [notes](#notes) | Serves a JSON API that lists, reads, and creates notes | An HTTP server, `@derive(http.Api)`, and a generated client in tests |
 
 ## Set up
 
@@ -78,6 +79,26 @@ blood build race.main --release -o ./race
 ```
 
 The first run prints `The replica answered first, after 100 ms.` The primary would take 2,000 ms, but `race` cancels it. The servers are simulated with `std.tasks.sleep`, so nothing uses the network.
+
+### notes
+
+Start the server. It listens on `127.0.0.1:8080` until you press Ctrl-C.
+
+```sh
+cd examples/notes
+blood build notes.main --release -o ./notes
+./notes
+```
+
+Call it from a second terminal:
+
+```sh
+curl http://127.0.0.1:8080/notes
+curl -H 'Content-Type: application/json' -d '{"text":"milk"}' http://127.0.0.1:8080/notes
+curl http://127.0.0.1:8080/notes/1
+```
+
+The first call prints `[]`. The other two print `{"id":1,"text":"milk"}`. The notes are in memory, so they are gone when the server stops. The [notes README](examples/notes/README.md) lists the endpoints and the errors.
 
 ## Add an example
 
