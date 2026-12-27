@@ -1,0 +1,5 @@
+Package {
+    name: "month"
+    version: "0.1.0"
+    entry: "month.main"
+}
