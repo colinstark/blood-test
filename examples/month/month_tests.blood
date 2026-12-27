@@ -1,0 +1,29 @@
+namespace month
+
+test "every month is in its quarter" {
+    assert quarter(1) == "Q1" && quarter(2) == "Q1" && quarter(3) == "Q1"
+    assert quarter(4) == "Q2" && quarter(5) == "Q2" && quarter(6) == "Q2"
+    assert quarter(7) == "Q3" && quarter(8) == "Q3" && quarter(9) == "Q3"
+    assert quarter(10) == "Q4" && quarter(11) == "Q4" && quarter(12) == "Q4"
+}
+
+test "Month.check accepts 1 to 12 and nothing else" {
+    assert Month.check(0) is .None
+    assert Month.check(1) is .Some(_)
+    assert Month.check(12) is .Some(_)
+    assert Month.check(13) is .None
+    assert Month.check(255) is .None
+}
+
+test "the rule lets Option<Month> fit in one byte" {
+    assert std.mem.size_of<Option<Month>>() == 1
+    assert std.mem.size_of<Option<u8>>() == 2
+}
+
+test "the command line accepts only a month" {
+    assert quarter(cli.parse<Args>(["5"])?.month) == "Q2"
+    for text in ["0", "13", "257", "-1", "May", ""] {
+        assert (try cli.parse<Args>([text.clone()])) is .Err(_)
+    }
+    assert (try cli.parse<Args>([])) is .Err(_)
+}

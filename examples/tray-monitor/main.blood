@@ -1,0 +1,62 @@
+namespace tray_monitor
+
+const REFRESH_MS: u32 = 2_000
+
+/// A CPU load needs two readings of the counters. This is the wait between the first two.
+const FIRST_LOAD_MS: i64 = 500
+
+/// Shows CPU, memory, and disk usage in the macOS menu bar.
+@derive(cli.Command, Copy)
+pub struct TrayMonitor {
+    @cli.Command(help: "Print one reading and exit. Works on macOS and Linux")
+    once: bool,
+}
+
+/// Runs the menu bar item until the user picks Quit, which ends the process. Returns only on failure.
+fn run_tray(mut last: Usage) needs { Native, std.sys.Fs } {
+    if std.os.target() is .MacOs {
+        let _ = Native.run(REFRESH_MS) { =>
+            try {
+                let now = sample(mut last)?
+                let (cpu, memory, disk) = now.rows()
+                Native.show(now.title(), cpu, memory, disk)
+            } catch {
+                Unreadable { source } => Native.show("--", "Could not read $source", "", ""),
+            }
+        }
+    }
+}
+
+pub fn run(args: TrayMonitor) -> u8 needs { Native, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Unreadable, std.sys.IoError } {
+    if !args.once && !(std.os.target() is .MacOs) {
+        std.sys.Stdio.eprintln("The menu bar item needs macOS. Run with --once to print one reading here.")
+        return 1
+    }
+    let last = cpu_ticks()?
+    std.sys.Clock.sleep(std.time.millis(FIRST_LOAD_MS))
+    if args.once {
+        let (cpu, memory, disk) = sample(mut last)?.rows()
+        std.sys.Stdio.write_out("$cpu\n$memory\n$disk\n")?
+        return 0
+    }
+    run_tray(mut last)
+    std.sys.Stdio.eprintln("Could not start the menu bar item.")
+    1
+}
+
+/// The program entry.
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = try { cli.parse<TrayMonitor>(std.os.args())? } catch { usage => return cli.report(usage) }
+    provide { Native } {
+        try { run(args)? } catch {
+            Unreadable { source } => {
+                std.sys.Stdio.eprintln("Could not read $source.")
+                1
+            },
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Could not write the reading.")
+                1
+            },
+        }
+    }
+}

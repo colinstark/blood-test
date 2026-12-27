@@ -1,0 +1,54 @@
+namespace tray_monitor
+
+/// The C functions in `native/`. Linux has only `disk_usage`. Test for macOS with `std.os.target() is .MacOs`
+/// around the others, because Blood refuses the Linux build after a call to `std.os.macos()`.
+pub extern service Native {
+    fn disk_usage(mut out: Usage) -> i32 = "tray_disk_usage"
+    @target(os: "macos")
+    fn cpu_ticks(mut out: Usage) -> i32 = "tray_cpu_ticks"
+    @target(os: "macos")
+    fn memory_usage(mut out: Usage) -> i32 = "tray_memory_usage"
+    @target(os: "macos")
+    fn show(title: [u8], cpu: [u8], memory: [u8], disk: [u8]) = "tray_show"
+    @target(os: "macos")
+    fn run(interval_ms: u32, tick: () -> ()) -> i32 = "tray_run"
+}
+
+/// The system source that could not be read, such as `/proc/stat`.
+@derive(Show)
+pub struct Unreadable { pub source: str }
+
+/// CPU ticks since boot. Two readings give a load: see [[Usage.since]].
+pub fn cpu_ticks() -> Usage needs { Native, std.sys.Fs } fails { Unreadable } {
+    if std.os.target() is .MacOs {
+        let ticks = Usage {}
+        if Native.cpu_ticks(mut ticks) != 0 { fail Unreadable { source: "host_statistics" } }
+        return ticks
+    }
+    let text = std.sys.Fs.read_text("/proc/stat") ?? fail Unreadable { source: "/proc/stat" }
+    parse_proc_stat(text) ?? fail Unreadable { source: "/proc/stat" }
+}
+
+fn memory_usage() -> Usage needs { Native, std.sys.Fs } fails { Unreadable } {
+    if std.os.target() is .MacOs {
+        let memory = Usage {}
+        if Native.memory_usage(mut memory) != 0 { fail Unreadable { source: "host_statistics64" } }
+        return memory
+    }
+    let text = std.sys.Fs.read_text("/proc/meminfo") ?? fail Unreadable { source: "/proc/meminfo" }
+    parse_meminfo(text) ?? fail Unreadable { source: "/proc/meminfo" }
+}
+
+fn disk_usage() -> Usage needs { Native } fails { Unreadable } {
+    let disk = Usage {}
+    if Native.disk_usage(mut disk) != 0 { fail Unreadable { source: "the root filesystem" } }
+    disk
+}
+
+/// Takes a reading. `last` holds the CPU ticks of the reading before it, and gets the new ones.
+pub fn sample(mut last: Usage) -> Snapshot needs { Native, std.sys.Fs } fails { Unreadable } {
+    let ticks = cpu_ticks()?
+    let cpu = ticks.since(last)
+    last = ticks
+    Snapshot { cpu, memory: memory_usage()?, disk: disk_usage()? }
+}

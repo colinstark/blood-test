@@ -1,0 +1,104 @@
+namespace tray_monitor
+
+const PROC_STAT: str = "cpu  100 10 40 700 50 0 5 15 60 6\ncpu0 1 2 3 4 5 6 7 8 9 10\nintr 12345\nbtime 1766840000\n"
+
+const MEMINFO: str = "MemTotal:       16384000 kB\nMemFree:         1000000 kB\nMemAvailable:    4096000 kB\nBuffers:          200000 kB\n"
+
+const GIB: u64 = 1_073_741_824
+
+test "the cpu line counts everything but idle and iowait as used, and guest time once" {
+    assert parse_proc_stat(PROC_STAT) == .Some(Usage { used: 170, total: 920 })
+}
+
+test "an old kernel without the steal column still parses" {
+    assert parse_proc_stat("cpu 10 0 10 70 10 0 0\n") == .Some(Usage { used: 20, total: 100 })
+}
+
+test "text without a usable cpu line gives nothing" {
+    assert parse_proc_stat("") is .None
+    assert parse_proc_stat("cpu0 1 2 3 4 5 6 7 8\n") is .None
+    assert parse_proc_stat("cpu 1 2\n") is .None
+    assert parse_proc_stat("cpu 1 2 three 4 5 6 7 8\n") is .None
+}
+
+test "memory in use leaves out what the kernel can reclaim" {
+    assert parse_meminfo(MEMINFO) == .Some(Usage { used: 12_288_000 * 1024, total: 16_384_000 * 1024 })
+}
+
+test "memory text that is incomplete or impossible gives nothing" {
+    assert parse_meminfo("") is .None
+    assert parse_meminfo("MemTotal: 100 kB\n") is .None
+    assert parse_meminfo("MemTotal: lots kB\nMemAvailable: 50 kB\n") is .None
+    assert parse_meminfo("MemTotal: 100 kB\nMemAvailable: 200 kB\n") is .None
+}
+
+test "CPU load covers only the time between two readings" {
+    let load = (Usage { used: 1_050, total: 9_200 }).since(Usage { used: 1_000, total: 9_000 })
+    assert load.percent(1) == "25.0%"
+}
+
+test "no time between readings, or a wrapped counter, shows no load" {
+    let now = Usage { used: 1_000, total: 9_000 }
+    assert now.since(now).percent(0) == "--"
+    assert (Usage { used: 5, total: 40 }).since(now).percent(0) == "--"
+}
+
+test "percentages round to the asked decimals" {
+    assert (Usage { used: 1, total: 8 }).percent(1) == "12.5%"
+    assert (Usage { used: 2, total: 3 }).percent(0) == "67%"
+    assert (Usage { used: 7, total: 7 }).percent(0) == "100%"
+    assert (Usage { used: 0, total: 7 }).percent(1) == "0.0%"
+}
+
+test "the title and the rows show CPU, memory, and disk" {
+    let s = Snapshot {
+        cpu: Usage { used: 25, total: 200 },
+        memory: Usage { used: 12 * GIB, total: 16 * GIB },
+        disk: Usage { used: 300 * GIB, total: 400 * GIB },
+    }
+    assert s.title() == "CPU 13% MEM 75% DISK 75%"
+    let (cpu, memory, disk) = s.rows()
+    assert cpu == "CPU: 12.5%"
+    assert memory == "Memory: 12.0 GiB of 16.0 GiB (75.0%)"
+    assert disk == "Disk: 300.0 GiB of 400.0 GiB (75.0%)"
+}
+
+test "the command line takes --once and nothing else" {
+    assert !cli.parse<TrayMonitor>([])?.once
+    assert cli.parse<TrayMonitor>(["--once"])?.once
+    assert (try cli.parse<TrayMonitor>(["--twice"])) is .Err(_)
+}
+
+@target(os: "linux")
+test "--once prints three rows read from the proc files" {
+    provide { Native, std.sys.Clock.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/proc")?
+        std.sys.write_text("/proc/stat", PROC_STAT)?
+        std.sys.write_text("/proc/meminfo", MEMINFO)?
+        assert run(TrayMonitor { once: true })? == 0
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        assert lines.len() == 3
+        assert lines[0] == "CPU: --"
+        assert lines[1] == "Memory: 11.7 GiB of 15.6 GiB (75.0%)"
+        assert lines[2].starts_with("Disk: ") && lines[2].ends_with("%)")
+    }
+}
+
+@target(os: "linux")
+test "a missing proc file is reported by name" {
+    provide { Native, std.sys.MemFs } {
+        assert match try cpu_ticks() {
+            .Err(e) => e.source == "/proc/stat"
+            .Ok(_) => false
+        }
+    }
+}
+
+@target(os: "linux")
+test "without --once, Linux refuses and says why" {
+    provide { Native, std.sys.Clock.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run(TrayMonitor { once: false })? == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("needs macOS")
+    }
+}

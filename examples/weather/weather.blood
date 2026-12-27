@@ -1,0 +1,202 @@
+namespace blood_weather
+
+/// A place returned by the Open-Meteo geocoding API.
+@derive(std.Json)
+pub struct Place {
+    pub name: str,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub country: Option<str> = .None,
+    pub admin1: Option<str> = .None,
+}
+
+@derive(std.Json)
+struct GeoResponse {
+    results: Option<Vec<Place>> = .None,
+}
+
+/// Current conditions returned by the Open-Meteo forecast API.
+@derive(std.Json)
+pub struct Current {
+    pub time: str = "",
+    pub temperature_2m: f64,
+    pub apparent_temperature: f64,
+    pub relative_humidity_2m: f64,
+    pub weather_code: u64,
+    pub wind_speed_10m: f64,
+    pub wind_direction_10m: Option<f64> = .None,
+}
+
+@derive(std.Json)
+struct ForecastResponse {
+    current: Current,
+    timezone: str = "",
+}
+
+/// Everything that can go wrong while looking up the weather.
+pub enum WeatherError {
+    EmptyInput,
+    NotFound { city: str },
+    Network { detail: str },
+    BadResponse { detail: str },
+}
+
+/// Turns command-line arguments into one city name ("New" "York" -> "New York").
+pub fn city_from_args(args: Vec<str>) -> str {
+    std.text.join(args, " ").trim()
+}
+
+/// Builds the geocoding URL for a city name.
+pub fn geocode_url(city: str) -> str {
+    let url = "https://geocoding-api.open-meteo.com/v1/search?name="
+    std.url.encode_component(mut url, city)
+    url.push("&count=1&language=en&format=json")
+    url
+}
+
+/// Builds the forecast URL for a coordinate pair.
+pub fn forecast_url(lat: f64, lon: f64) -> str {
+    let url = "https://api.open-meteo.com/v1/forecast?latitude="
+    url.push(std.text.fmt_f64_fixed(lat, 5))
+    url.push("&longitude=")
+    url.push(std.text.fmt_f64_fixed(lon, 5))
+    url.push("&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m&timezone=auto")
+    url
+}
+
+/// Reads the first geocoding result, or fails with NotFound.
+pub fn parse_place(body: str, city: str) -> Place fails { WeatherError } {
+    let geo = std.json.decode<GeoResponse>(body) ?? fail .BadResponse { detail: "could not read the geocoding response" }
+    let results = geo.results ?? []
+    if results.is_empty() {
+        fail .NotFound { city: city.clone() }
+    }
+    results[0].clone()
+}
+
+/// Reads the current conditions from a forecast response.
+pub fn parse_current(body: str) -> Current fails { WeatherError } {
+    let f = std.json.decode<ForecastResponse>(body) ?? fail .BadResponse { detail: "could not read the forecast response" }
+    f.current
+}
+
+/// GETs a URL and returns the body as text, mapping failures to WeatherError.
+fn get_text(url: str) -> str needs { http.Client } fails { WeatherError } {
+    let req = http.ClientRequest.get(url).with_timeout(http.ClientTimeout { total_ms: 15_000 })
+    let resp = try { http.Client.execute(req)? } catch {
+        e => fail .Network { detail: e.describe() },
+    }
+    if !resp.is_ok() {
+        let detail = "server answered with HTTP "
+        std.text.push_u64(mut detail, resp.status.to_u64())
+        fail .Network { detail }
+    }
+    resp.text() ?? fail .BadResponse { detail: "response was not valid UTF-8" }
+}
+
+/// Looks up a city and its current weather.
+pub fn lookup(city: str) -> (Place, Current) needs { http.Client } fails { WeatherError } {
+    let name = city.trim()
+    if name.is_empty() {
+        fail .EmptyInput
+    }
+    let place = parse_place(get_text(geocode_url(name))?, name)?
+    let current = parse_current(get_text(forecast_url(place.latitude, place.longitude))?)?
+    (place, current)
+}
+
+/// Human-readable text for a WMO weather code.
+pub fn describe_code(code: u64) -> str {
+    match code {
+        0 => "Clear sky",
+        1 => "Mainly clear",
+        2 => "Partly cloudy",
+        3 => "Overcast",
+        45 => "Fog",
+        48 => "Depositing rime fog",
+        51 => "Light drizzle",
+        53 => "Moderate drizzle",
+        55 => "Dense drizzle",
+        56 => "Light freezing drizzle",
+        57 => "Dense freezing drizzle",
+        61 => "Slight rain",
+        63 => "Moderate rain",
+        65 => "Heavy rain",
+        66 => "Light freezing rain",
+        67 => "Heavy freezing rain",
+        71 => "Slight snowfall",
+        73 => "Moderate snowfall",
+        75 => "Heavy snowfall",
+        77 => "Snow grains",
+        80 => "Slight rain showers",
+        81 => "Moderate rain showers",
+        82 => "Violent rain showers",
+        85 => "Slight snow showers",
+        86 => "Heavy snow showers",
+        95 => "Thunderstorm",
+        96 => "Thunderstorm with slight hail",
+        99 => "Thunderstorm with heavy hail",
+        _ => "Unknown conditions",
+    }
+}
+
+/// Compass direction for a wind bearing in degrees.
+pub fn compass(deg: f64) -> str {
+    let dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+    let d = deg.rem_euclid(360.0)
+    let i = ((d + 22.5) / 45.0).floor().to_u64() % 8
+    dirs[i].clone()
+}
+
+/// "Badalona, Catalonia, Spain", skipping missing or repeated parts.
+pub fn place_label(p: Place) -> str {
+    let parts: Vec<str> = [p.name.clone()]
+    if p.admin1 is .Some(a) {
+        if !a.is_empty() && a != p.name {
+            parts.push(a.clone())
+        }
+    }
+    if p.country is .Some(c) {
+        if !c.is_empty() && c != p.name {
+            parts.push(c.clone())
+        }
+    }
+    std.text.join(parts, ", ")
+}
+
+/// Formats the weather report in metric units.
+pub fn format_report(p: Place, c: Current) -> str {
+    let out = place_label(p)
+    out.push("\n  Conditions:  ")
+    out.push(describe_code(c.weather_code))
+    out.push("\n  Temperature: ")
+    out.push(std.text.fmt_f64_fixed(c.temperature_2m, 1))
+    out.push(" °C\n  Feels like:  ")
+    out.push(std.text.fmt_f64_fixed(c.apparent_temperature, 1))
+    out.push(" °C\n  Humidity:    ")
+    out.push(std.text.fmt_f64_fixed(c.relative_humidity_2m, 0))
+    out.push(" %\n  Wind:        ")
+    out.push(std.text.fmt_f64_fixed(c.wind_speed_10m, 1))
+    out.push(" km/h")
+    if c.wind_direction_10m is .Some(d) {
+        out.push(" ")
+        out.push(compass(d))
+    }
+    if !c.time.is_empty() {
+        out.push("\n  Observed:    ")
+        out.push(c.time.replace("T", " "))
+        out.push(" (local time)")
+    }
+    out.push("\n")
+    out
+}
+
+/// The message shown to the user for each error.
+pub fn error_message(e: WeatherError) -> str {
+    match e {
+        .EmptyInput => "No city given. Type a city name, for example: weather Badalona",
+        .NotFound { city } => "Could not find a city called \"$city\". Check the spelling and try again.",
+        .Network { detail } => "Network error while contacting the weather service: $detail",
+        .BadResponse { detail } => "Unexpected response from the weather service: $detail",
+    }
+}

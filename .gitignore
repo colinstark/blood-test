@@ -1,0 +1,23 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+# Programs built by the commands in the READMEs, or by `blood build` without `-o`.
+/examples/weather/weather
+/blood_weather
+/examples/weather/blood_weather
+/examples/tray-monitor/tray-monitor
+/tray_monitor
+/examples/tray-monitor/tray_monitor
+/examples/month/month
+/month
+/examples/words/words
+/words
+/examples/race/race
+/race
+/examples/notes/notes
+/notes

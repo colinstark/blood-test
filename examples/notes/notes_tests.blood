@@ -1,0 +1,47 @@
+namespace notes
+
+test "a new store has no notes" {
+    provide { NotesInMemory, Notes.Http.App, http.Call.Loopback } {
+        let api = Notes.Http.Client { base: "http://local" }
+        assert api.list()?.is_empty()
+    }
+}
+
+test "new notes can be listed and read back" {
+    provide { NotesInMemory, Notes.Http.App, http.Call.Loopback } {
+        let api = Notes.Http.Client { base: "http://local" }
+        let milk = api.add(NewNote { text: "milk" })?
+        let tea = api.add(NewNote { text: "tea" })?
+        assert milk == Note { id: 1, text: "milk" }
+        assert tea == Note { id: 2, text: "tea" }
+        assert api.list()? == [milk, tea]
+        assert api.get(2)? == Note { id: 2, text: "tea" }
+    }
+}
+
+test "a missing note answers 404" {
+    provide { NotesInMemory, Notes.Http.App, http.Call.Loopback } {
+        let api = Notes.Http.Client { base: "http://local" }
+        assert (try api.get(1)) is .Err(http.ClientError.Response { status: 404, .. })
+    }
+}
+
+test "empty text answers 422 and stores nothing" {
+    provide { NotesInMemory, Notes.Http.App, http.Call.Loopback } {
+        let api = Notes.Http.Client { base: "http://local" }
+        for text in ["", " \n"] {
+            assert (try api.add(NewNote { text: text.clone() })) is .Err(http.ClientError.Response { status: 422, .. })
+        }
+        assert api.list()?.is_empty()
+    }
+}
+
+test "the wire format is JSON, and a new note answers 201" {
+    provide { NotesInMemory, Notes.Http.App } {
+        let made = http.call(.Post, "/notes", "Content-Type: application/json", r#"{"text":"milk"}"#)
+        assert made.status == 201
+        assert made.body == http.Body.Text(r#"{"id":1,"text":"milk"}"#)
+        let bad = http.call(.Post, "/notes", "Content-Type: application/json", r#"{"title":"milk"}"#)
+        assert bad.status == 422
+    }
+}
