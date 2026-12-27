@@ -1,0 +1,80 @@
+namespace blood_weather
+
+/// Usage text.
+pub fn usage() -> str {
+    "weather: show the current weather for a city (metric units, data from Open-Meteo)\n\nUsage:\n  weather CITY...    look up CITY (multiword names are fine)\n  weather            ask for a city interactively\n  weather --help     show this help\n"
+}
+
+/// Reads one line from stdin (up to the newline or end of input).
+pub fn read_line() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let buf = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut buf)? > 0 {
+        let text = buf.to_str()?
+        if text.contains("\n") {
+            break
+        }
+    }
+    let text = buf.to_str()?
+    let lines = text.split("\n")
+    if lines.is_empty() { "" } else { lines[0].trim() }
+}
+
+/// Runs one lookup and prints the report or a clear error. Returns the exit code.
+pub fn run(city: str) -> u8 needs { http.Client, std.sys.Stdio } {
+    try {
+        let (place, current) = lookup(city)?
+        std.sys.Stdio.write_out(format_report(place, current))?
+        0
+    } catch {
+        WeatherError.EmptyInput => {
+            std.sys.Stdio.eprintln(error_message(.EmptyInput))
+            1
+        },
+        WeatherError.NotFound { city: found } => {
+            std.sys.Stdio.eprintln(error_message(.NotFound { city: found }))
+            1
+        },
+        WeatherError.Network { detail } => {
+            std.sys.Stdio.eprintln(error_message(.Network { detail }))
+            1
+        },
+        WeatherError.BadResponse { detail } => {
+            std.sys.Stdio.eprintln(error_message(.BadResponse { detail }))
+            1
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("Could not write the weather report.")
+            1
+        },
+    }
+}
+
+/// The program entry.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.contains("--help") || args.contains("-h") {
+        std.sys.Stdio.write_out(usage()) ?? return 1
+        return 0
+    }
+    let city = if args.is_empty() {
+        std.sys.Stdio.write_out("City: ") ?? return 1
+        try { read_line()? } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Could not read the city from input.")
+                return 1
+            },
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("The city name was not valid UTF-8 text.")
+                return 1
+            },
+        }
+    } else {
+        city_from_args(args)
+    }
+    // Client.Host, but with private addresses allowed: some networks (VPNs, proxies,
+    // this sandbox) resolve public hosts into 198.18.0.0/15, which Blood treats as private.
+    let reactor = http.ClientReactorConfig.default().with_allow_private_ips(true)
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(reactor) } {
+        run(city)
+    }
+}

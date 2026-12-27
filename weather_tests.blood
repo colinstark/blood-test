@@ -1,0 +1,121 @@
+namespace blood_weather
+
+const GEO_BADALONA: str = r#"{"results":[{"id":3129028,"name":"Badalona","latitude":41.45004,"longitude":2.24741,"country":"Spain","admin1":"Catalonia"}],"generationtime_ms":0.1}"#
+const GEO_EMPTY: str = r#"{"generationtime_ms":0.08}"#
+const FORECAST: str = r#"{"latitude":41.41,"longitude":2.22,"timezone":"Europe/Madrid","current_units":{"temperature_2m":"°C"},"current":{"time":"2026-12-27T14:30","interval":900,"temperature_2m":14.3,"relative_humidity_2m":62,"apparent_temperature":13.2,"weather_code":3,"wind_speed_10m":2.6,"wind_direction_10m":344}}"#
+
+test "joins multiword city arguments" {
+    assert city_from_args(["New", "York"]) == "New York"
+    assert city_from_args(["  Badalona "]) == "Badalona"
+    assert city_from_args([]) == ""
+}
+
+test "percent-encodes city names in the geocoding URL" {
+    assert geocode_url("New York") == "https://geocoding-api.open-meteo.com/v1/search?name=New%20York&count=1&language=en&format=json"
+    assert geocode_url("Málaga").contains("M%C3%A1laga")
+}
+
+test "parses a geocoding result" {
+    let p = parse_place(GEO_BADALONA, "Badalona")?
+    assert p.name == "Badalona"
+    assert place_label(p) == "Badalona, Catalonia, Spain"
+}
+
+test "missing results means the city was not found" {
+    let ok = try { let _ = parse_place(GEO_EMPTY, "zzzzqqqxxx")?; false } catch {
+        WeatherError.NotFound { city } => city == "zzzzqqqxxx",
+        WeatherError.EmptyInput | WeatherError.Network { .. } | WeatherError.BadResponse { .. } => false,
+    }
+    assert ok
+}
+
+test "malformed JSON is a bad response" {
+    let ok = try { let _ = parse_place("not json", "x")?; false } catch {
+        WeatherError.BadResponse { .. } => true,
+        WeatherError.EmptyInput | WeatherError.NotFound { .. } | WeatherError.Network { .. } => false,
+    }
+    assert ok
+}
+
+test "formats the report in metric units" {
+    let p = parse_place(GEO_BADALONA, "Badalona")?
+    let c = parse_current(FORECAST)?
+    let want = "Badalona, Catalonia, Spain\n  Conditions:  Overcast\n  Temperature: 14.3 °C\n  Feels like:  13.2 °C\n  Humidity:    62 %\n  Wind:        2.6 km/h N\n  Observed:    2026-12-27 14:30 (local time)\n"
+    assert format_report(p, c) == want
+}
+
+test "weather codes and compass directions" {
+    assert describe_code(0) == "Clear sky"
+    assert describe_code(61) == "Slight rain"
+    assert describe_code(1234) == "Unknown conditions"
+    assert compass(0.0) == "N"
+    assert compass(344.0) == "N"
+    assert compass(135.0) == "SE"
+    assert compass(270.0) == "W"
+}
+
+test "lookup uses the stubbed HTTP client end to end" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on(http.Method.Get, .Prefix { prefix: "/v1/search" }, 200, GEO_BADALONA)
+        http.ClientStubCtrl.on(http.Method.Get, .Prefix { prefix: "/v1/forecast" }, 200, FORECAST)
+        let (p, c) = lookup("Badalona")?
+        assert p.name == "Badalona"
+        assert c.temperature_2m == 14.3
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+}
+
+test "lookup reports an unknown city" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on(http.Method.Get, .Prefix { prefix: "/v1/search" }, 200, GEO_EMPTY)
+        let ok = try { let _ = lookup("zzzzqqqxxx")?; false } catch {
+            WeatherError.NotFound { city } => city == "zzzzqqqxxx",
+            WeatherError.EmptyInput | WeatherError.Network { .. } | WeatherError.BadResponse { .. } => false,
+        }
+        assert ok
+    }
+}
+
+test "lookup rejects empty input without any request" {
+    provide { http.Client.Stub(.empty()) } {
+        let ok = try { let _ = lookup("   ")?; false } catch {
+            WeatherError.EmptyInput => true,
+            WeatherError.NotFound { .. } | WeatherError.Network { .. } | WeatherError.BadResponse { .. } => false,
+        }
+        assert ok
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "lookup reports network failures" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_error(http.Method.Get, .Any, .Dns { host: "geocoding-api.open-meteo.com", detail: "no answer" })
+        let ok = try { let _ = lookup("Badalona")?; false } catch {
+            WeatherError.Network { .. } => true,
+            WeatherError.EmptyInput | WeatherError.NotFound { .. } | WeatherError.BadResponse { .. } => false,
+        }
+        assert ok
+    }
+}
+
+test "run prints the report and returns 0" {
+    provide { http.Client.Stub(.empty()), std.sys.Stdio.Capture } {
+        http.ClientStubCtrl.on(http.Method.Get, .Prefix { prefix: "/v1/search" }, 200, GEO_BADALONA)
+        http.ClientStubCtrl.on(http.Method.Get, .Prefix { prefix: "/v1/forecast" }, 200, FORECAST)
+        assert run("Badalona") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.starts_with("Badalona, Catalonia, Spain\n")
+    }
+}
+
+test "interactive prompt reads one line" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("New York\n")
+        assert read_line()? == "New York"
+    }
+}
+
+test "interactive prompt at end of input is empty" {
+    provide { std.sys.Stdio.Capture } {
+        assert read_line()? == ""
+    }
+}
