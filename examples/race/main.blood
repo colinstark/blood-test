@@ -1,0 +1,38 @@
+namespace race
+
+/// Asks two simulated servers at once and returns the name of the one that answers first. `race` cancels the other
+/// and waits for it to stop, so no task outlives this call.
+pub fn fastest(primary: std.time.Duration, replica: std.time.Duration) -> str
+needs { std.tasks.Tasks } fails { std.tasks.Cancelled } {
+    race {
+        { std.tasks.sleep(primary)?; "primary" },
+        { std.tasks.sleep(replica)?; "replica" },
+    }
+}
+
+/// Races two simulated servers and prints which one answered first.
+@derive(cli.Command, Copy)
+@cli.Command(name: "race")
+pub struct Args {
+    @cli.Command(help: "How long the primary takes, in milliseconds", default: "2000", value_name: "MS")
+    primary: u32,
+    @cli.Command(help: "How long the replica takes, in milliseconds", default: "100", value_name: "MS")
+    replica: u32,
+}
+
+/// The program entry.
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    let args = try { cli.parse<Args>(std.os.args())? } catch { usage => return cli.report(usage) }
+    try {
+        provide { std.tasks.PoolTasks } {
+            let start = std.sys.Clock.now()
+            let winner = fastest(std.time.millis(args.primary.to_i64()), std.time.millis(args.replica.to_i64()))?
+            let elapsed_ms = (std.sys.Clock.now() - start) / 1_000_000
+            std.sys.Stdio.write_out("The $winner answered first, after $elapsed_ms ms.\n")?
+        }
+        0
+    } catch {
+        std.tasks.Cancelled {} => 1,
+        std.sys.IoError { .. } => 1,
+    }
+}
