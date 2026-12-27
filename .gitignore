@@ -6,5 +6,7 @@
 *.exp
 *.o
 *.obj
+# Programs built by the commands in each example's README, or by `blood build` without `-o`.
+/examples/weather/weather
 /blood_weather
-/weather
+/examples/weather/blood_weather

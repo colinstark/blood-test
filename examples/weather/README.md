@@ -4,6 +4,8 @@ Type a city and get the current weather in metric units. Written in [Blood](http
 
 ## Usage
 
+Run these commands from `examples/weather`.
+
 ```sh
 export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
 
@@ -51,8 +53,8 @@ The HTTP client is set up like `http.Client.Host`, except that connections to pr
 ## Tests
 
 ```sh
-blood test
-blood lint
+blood test .
+blood lint .
 ```
 
 The 14 tests cover argument joining, URL encoding, JSON parsing, report formatting, weather codes and compass directions, the interactive line reader, and the lookup flow against Blood's stub HTTP client (`http.Client.Stub`), including unknown city, empty input and network failure. No test touches the network.
