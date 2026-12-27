@@ -6,7 +6,7 @@ The menu bar item shows CPU, memory, and disk usage and refreshes every 2 second
 
 ## Usage
 
-Run these commands from `examples/tray-monitor`. macOS needs the Xcode Command Line Tools.
+Run these commands from `examples/tray-monitor`. On a Mac, Blood needs macOS 15 or later on Apple Silicon and the Xcode Command Line Tools.
 
 ```sh
 blood build tray_monitor.main --release -o ./tray-monitor
