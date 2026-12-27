@@ -1,0 +1,78 @@
+namespace tray_monitor
+
+/// Part of a whole: bytes for memory and disk, clock ticks for CPU. Matches `tray_usage` in `native/tray.h`.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct Usage { pub used: u64 = 0, pub total: u64 = 0 }
+
+/// One reading, ready to show. `cpu` covers the time since the reading before it.
+@derive(Copy)
+pub struct Snapshot { pub cpu: Usage, pub memory: Usage, pub disk: Usage }
+
+/// The CPU ticks between two readings of the counters. Empty if a counter went backwards, which happens when
+/// macOS wraps its 32-bit counters.
+pub fn Usage.since(now: Usage, last: Usage) -> Usage {
+    if now.used < last.used || now.total < last.total { return Usage {} }
+    Usage { used: now.used - last.used, total: now.total - last.total }
+}
+
+/// The share in use, such as `12.5%`, or `--` when there is nothing to divide by.
+pub fn Usage.percent(u: Usage, decimals: u64) -> str {
+    if u.total == 0 { return "--" }
+    let share = u.used.to_f64() * 100.0 / u.total.to_f64()
+    "${std.text.fmt_f64_fixed(share, decimals)}%"
+}
+
+fn gib(bytes: u64) -> str {
+    "${std.text.fmt_f64_fixed(bytes.to_f64() / 1_073_741_824.0, 1)} GiB"
+}
+
+fn Usage.sizes(u: Usage) -> str {
+    "${gib(u.used)} of ${gib(u.total)} (${u.percent(1)})"
+}
+
+/// The menu bar text.
+pub fn Snapshot.title(s: Snapshot) -> str {
+    "CPU ${s.cpu.percent(0)} MEM ${s.memory.percent(0)} DISK ${s.disk.percent(0)}"
+}
+
+/// The CPU, memory, and disk rows of the menu, which are also the lines `--once` prints.
+pub fn Snapshot.rows(s: Snapshot) -> (str, str, str) {
+    ("CPU: ${s.cpu.percent(1)}", "Memory: ${s.memory.sizes()}", "Disk: ${s.disk.sizes()}")
+}
+
+/// Reads the total CPU ticks since boot from the text of `/proc/stat`.
+pub fn parse_proc_stat(text: str) -> Option<Usage> {
+    for line in text.lines() {
+        let fields = std.text.split_whitespace(line)
+        if fields.len() < 6 || fields[0] != "cpu" { continue }
+        // user nice system idle iowait irq softirq steal. The guest columns after them are already in user and nice.
+        let total: u64 = 0
+        let idle: u64 = 0
+        for i in 1..std.num.min(fields.len(), 9) {
+            let ticks = std.num.parse_u64(fields[i]) ?? return .None
+            total += ticks
+            if i == 4 || i == 5 { idle += ticks }
+        }
+        return .Some(Usage { used: total - idle, total })
+    }
+    .None
+}
+
+/// Reads memory in use from the text of `/proc/meminfo`. Memory the kernel can reclaim counts as free.
+pub fn parse_meminfo(text: str) -> Option<Usage> {
+    let total = meminfo_bytes(text, "MemTotal:")?
+    let available = meminfo_bytes(text, "MemAvailable:")?
+    if available > total { return .None }
+    .Some(Usage { used: total - available, total })
+}
+
+fn meminfo_bytes(text: str, key: str) -> Option<u64> {
+    for line in text.lines() {
+        let fields = std.text.split_whitespace(line)
+        if fields.len() >= 2 && fields[0] == key {
+            let kib = std.num.parse_u64(fields[1]) ?? return .None
+            return .Some(kib * 1024)
+        }
+    }
+    .None
+}
